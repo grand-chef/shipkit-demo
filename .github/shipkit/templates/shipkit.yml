@@ -1,0 +1,22 @@
+# Policy d'exemple ShipKit.
+# Démarrer en observe : le check affiche la décision sans bloquer ni approuver.
+# Passer en enforce uniquement après avoir vérifié les sièges et la branch protection.
+version: 1
+mode: observe
+rules:
+  - purpose: "Toute modification demande deux humains."
+    paths: ["**"]
+    verdict: { ai: comments, seats: 2 }
+    override:
+      - if: "review = pass"
+        verdict: { ai: approves, seats: 1 }
+
+  - purpose: "La CI, les règles d'agent et les secrets demandent deux humains."
+    paths:
+      - "**/.github/**"
+      - "**/.opencode/**"
+      - "**/.env*"
+      - "**/auth/**"
+      - "**/billing/**"
+      - "**/migrations/**"
+    verdict: { ai: comments, seats: 2 }

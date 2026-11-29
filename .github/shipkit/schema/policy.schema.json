@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ShipKit approval policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "rules"],
+  "properties": {
+    "version": { "type": "integer", "enum": [1] },
+    "mode": { "type": "string", "enum": ["observe", "enforce"] },
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/rule" }
+    }
+  },
+  "definitions": {
+    "verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ai"],
+      "properties": {
+        "ai": { "type": "string", "enum": ["approves", "comments", "blocks"] },
+        "seats": { "type": "integer", "minimum": 0, "maximum": 16 }
+      }
+    },
+    "override": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["if"],
+      "properties": {
+        "if": { "type": "string" },
+        "verdict": { "$ref": "#/definitions/verdict" }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["purpose", "paths"],
+      "properties": {
+        "purpose": { "type": "string" },
+        "paths": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "mode": { "type": "string", "enum": ["observe", "enforce"] },
+        "if": { "type": "string" },
+        "verdict": { "$ref": "#/definitions/verdict" },
+        "override": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/override" }
+        }
+      }
+    }
+  }
+}

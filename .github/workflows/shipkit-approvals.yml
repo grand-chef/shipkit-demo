@@ -1,0 +1,86 @@
+name: ShipKit Approvals
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, review_requested]
+
+# La policy et le moteur sont lus sur la branche par défaut : une PR ne peut
+# pas modifier ses propres règles avant d'être évaluée.
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  approvals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: .github/shipkit/package-lock.json
+
+      - name: Évaluer la policy
+        id: decision
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          npm ci --prefix .github/shipkit
+          gh pr view "$PR_NUMBER" --json files --jq '.files[].path' > files.txt
+
+          APPROVALS="$(gh pr view "$PR_NUMBER" --json reviews \
+            --jq '[.reviews[] | select(.state == "APPROVED" and .author.__typename == "User" and .author.login != "'"$AUTHOR"'")] | length')"
+
+          CHECK="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs" \
+            --jq '[.check_runs[] | select(.name == "ShipKit Review") | .conclusion] | first // "pending"')"
+          case "$CHECK" in
+            success) REVIEW=pass ;;
+            failure) REVIEW=fail ;;
+            neutral) REVIEW=pending ;;
+            *) REVIEW=pending ;;
+          esac
+
+          node .github/shipkit/src/decide.js \
+            --policy .github/shipkit/templates/shipkit.yml \
+            --files files.txt \
+            --review "$REVIEW" \
+            --approvals "$APPROVALS" > decision.json
+
+          CAN="$(node -p 'String(require("./decision.json").canApprove)')"
+          MODE="$(node -p 'require("./decision.json").mode')"
+          VERDICT="$(node -p 'require("./decision.json").verdict')"
+          echo "can=$CAN" >> "$GITHUB_OUTPUT"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+
+          CONCLUSION=failure
+          if [ "$MODE" = "observe" ]; then CONCLUSION=neutral
+          elif [ "$CAN" = "true" ]; then CONCLUSION=success; fi
+
+          gh api "repos/$GITHUB_REPOSITORY/check-runs" \
+            --method POST \
+            -f name="ShipKit Approvals" \
+            -f head_sha="$SHA" \
+            -f status=completed \
+            -f conclusion="$CONCLUSION" \
+            -F "output[title]=ShipKit Approvals : $VERDICT ($MODE)" \
+            -F "output[summary]=$(node -p 'require("./decision.json").reasons.join(" ; ")')" \
+            > /dev/null
+
+      - name: Approbation conditionnelle
+        if: steps.decision.outputs.can == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          BODY="$(node -p 'require("./decision.json").reasons.join(" ; ")')"
+          gh pr review "$PR_NUMBER" --approve --body "$BODY"

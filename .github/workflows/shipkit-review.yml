@@ -1,0 +1,109 @@
+name: ShipKit Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# Le reviewer ne peut ni commenter une PR ni approuver : il publie un check.
+permissions:
+  contents: read
+  checks: write
+  pull-requests: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: .github/shipkit/package-lock.json
+
+      - name: Installer OpenCode
+        run: curl -fsSL https://opencode.ai/v2/install | bash
+
+      - name: Revue multi-lenses en lecture seule
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEW_MODE: ${{ vars.SHIPKIT_REVIEW_MODE || 'free' }}
+          REVIEW_MODEL: ${{ vars.SHIPKIT_REVIEW_MODEL }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          export PATH="$HOME/.opencode/bin:$PATH"
+          npm ci --prefix .github/shipkit
+          gh pr diff "$PR_NUMBER" > pr.diff
+
+          # Deux modes au choix du mainteneur : gratuit par défaut, payant sur secret.
+          if [ "$REVIEW_MODE" = "paid" ]; then
+            if [ -z "$OPENCODE_API_KEY" ] || [ -z "$REVIEW_MODEL" ]; then
+              printf 'Mode paid : OPENCODE_API_KEY ou SHIPKIT_REVIEW_MODEL absent\n' > review-unavailable.txt
+              exit 0
+            fi
+            export SHIPKIT_MODELS="$REVIEW_MODEL"
+          fi
+
+          set +e
+          bash .github/shipkit/src/run-model.sh \
+            --prompt .github/shipkit/prompts/review.md \
+            --file pr.diff \
+            --out review.json
+          REVIEW_RC=$?
+          set -e
+
+          if [ "$REVIEW_RC" -eq 3 ]; then
+            printf 'Revue indisponible : quota ou limite atteinte sur les modèles disponibles\n' > review-unavailable.txt
+            exit 0
+          elif [ "$REVIEW_RC" -ne 0 ]; then
+            exit "$REVIEW_RC"
+          fi
+
+          if [ ! -f review-unavailable.txt ]; then
+            node -e '
+              const fs = require("fs");
+              const raw = fs.readFileSync("review.json", "utf8");
+              const match = raw.match(/\{[\s\S]*\}/);
+              if (!match) { console.error("Sortie JSON introuvable"); process.exit(1); }
+              const data = JSON.parse(match[0]);
+              if (!["pass", "fail"].includes(data.verdict) || !Array.isArray(data.findings)) {
+                console.error("Format de revue invalide"); process.exit(1);
+              }
+              fs.writeFileSync("review-verdict.txt", data.verdict);
+              fs.writeFileSync("review-summary.txt", data.summary || "");
+            '
+          fi
+
+      - name: Publier les findings comme check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -f review-unavailable.txt ]; then
+            CONCLUSION=neutral
+            TITLE="ShipKit Review : indisponible"
+            SUMMARY="$(cat review-unavailable.txt)"
+            TEXT="{}"
+          else
+            VERDICT="$(cat review-verdict.txt)"
+            CONCLUSION=success
+            if [ "$VERDICT" = "fail" ]; then CONCLUSION=failure; fi
+            TITLE="ShipKit Review : $VERDICT"
+            SUMMARY="$(cat review-summary.txt)"
+            TEXT="$(cat review.json)"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/check-runs" \
+            --method POST \
+            -f name="ShipKit Review" \
+            -f head_sha="$SHA" \
+            -f status=completed \
+            -f conclusion="$CONCLUSION" \
+            -F "output[title]=$TITLE" \
+            -F "output[summary]=$SUMMARY" \
+            -F "output[text]=$TEXT" \
+            > /dev/null
